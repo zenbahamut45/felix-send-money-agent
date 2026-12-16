@@ -1,11 +1,3 @@
-"""Instruction for the Send Money agent.
-
-The instruction is an ADK InstructionProvider: it is rebuilt from session
-state before every model call, so the model always sees the *current* draft,
-what's missing and the next step, rather than having to reconstruct it from
-the chat history.
-"""
-
 from __future__ import annotations
 
 import json

@@ -1,8 +1,4 @@
-"""End-to-end conversations against the real model through ADK's Runner.
-
-Skipped unless RUN_LIVE_TESTS=1 (needs Gemini credentials). Assertions are on
-session *state*, not on the model's wording, so they're stable across runs.
-"""
+"""Live model conversations; run with RUN_LIVE_TESTS=1. Asserts on state, not wording."""
 
 import os
 import uuid

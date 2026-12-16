@@ -48,7 +48,6 @@ class Page:
         )
 
 
-# ------------------------------------------------------------------ page 1
 p1 = Page("1 System architecture")
 p1.box("<b>Félix Send Money Agent — system architecture</b>", 40, 10, 700, 30, "text;html=1;fontSize=18;align=left;")
 user = p1.box("<b>User / interviewer</b><br>(browser)", 40, 210, 120, 80, BOX + GREY)
@@ -57,7 +56,7 @@ ui = p1.box(
     "<b>streamlit</b> :8501<br><br>• Chat<br>• Live agent-state panel<br>• Per-turn tool trace<br>• One-click demo scenarios<br>• Optional passcode gate",
     220, 140, 200, 200, BOX + YELLOW + "align=left;",
 )
-p1.box("<b>agent-api</b> :8080 — ADK FastAPI app (<font face=\"Courier New\">get_fast_api_app</font>)", 470, 100, 520, 360, CONTAINER + "fillColor=#f9fbff;strokeColor=#6c8ebf;")
+p1.box("<b>agent-api</b> :8080 — FastAPI + mounted ADK app (<font face=\"Courier New\">get_fast_api_app</font>)", 470, 100, 520, 360, CONTAINER + "fillColor=#f9fbff;strokeColor=#6c8ebf;")
 rest = p1.box(
     "<b>ADK REST endpoints</b> (no custom routes)<br><font face=\"Courier New\" style=\"font-size:11px\">POST /apps/{app}/users/{user}/sessions · POST /run · POST /run_sse<br>GET /apps/{app}/users/{user}/sessions/{id} · GET /health</font>",
     490, 140, 480, 60, BOX + BLUE,
@@ -82,7 +81,6 @@ p1.box(
     190, 510, 820, 80, BOX + GREY + "align=left;",
 )
 
-# ------------------------------------------------------------------ page 2
 p2 = Page("2 Agent turn loop")
 p2.box("<b>One conversational turn inside the agent</b>", 40, 10, 700, 30, "text;html=1;fontSize=18;align=left;")
 s1 = p2.box("<b>1. User message</b><br>“send 150 to John”", 40, 60, 360, 50, BOX + GREY)
@@ -129,7 +127,6 @@ p2.box(
     520, 600, 740, 90, BOX + GREEN + "align=left;",
 )
 
-# ------------------------------------------------------------------ page 3
 p3 = Page("3 Observability and evals")
 p3.box("<b>Tracing and LLM-as-a-judge with self-hosted Langfuse</b>", 40, 10, 900, 30, "text;html=1;fontSize=18;align=left;")
 ag = p3.box("<b>ADK agent</b> (Cloud Run / compose)<br>OpenTelemetry spans per turn, agent, model call, tool", 40, 80, 260, 70, BOX + PURPLE)

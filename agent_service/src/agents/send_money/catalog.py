@@ -1,9 +1,4 @@
-"""Mock reference data: corridors, delivery methods, saved beneficiaries.
-
-Everything here is simulated, as the assignment allows. In production these
-would be lookups against pricing, compliance and contacts services. Keeping
-them in one module makes the swap obvious.
-"""
+"""Mock corridors, delivery methods and saved beneficiaries."""
 
 from __future__ import annotations
 
@@ -39,7 +34,7 @@ class Corridor:
     code: str
     name: str
     currency: str
-    fx_rate: float  # units of local currency per 1 USD (mocked)
+    fx_rate: float
     fee_usd: float
     delivery_methods: tuple[str, ...]
     aliases: tuple[str, ...] = field(default_factory=tuple)
@@ -66,8 +61,6 @@ class Beneficiary:
     preferred_method: str
 
 
-# Saved recipients for the (single, mocked) sender. Deliberately includes two
-# "John"s and two "Maria"s so first-name-only requests are ambiguous.
 SAVED_BENEFICIARIES: tuple[Beneficiary, ...] = (
     Beneficiary("ben_001", "John Martinez", "MX", "bank_deposit"),
     Beneficiary("ben_002", "John Rivera", "HN", "cash_pickup"),
@@ -78,7 +71,6 @@ SAVED_BENEFICIARIES: tuple[Beneficiary, ...] = (
 
 
 def normalize(text: str) -> str:
-    """Lowercase, strip accents and surrounding punctuation/whitespace."""
     text = unicodedata.normalize("NFKD", text)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     return " ".join(text.lower().replace(".", " ").replace(",", " ").split())
@@ -101,11 +93,6 @@ def find_delivery_method(raw: str) -> str | None:
 
 
 def search_beneficiaries(raw: str) -> list[Beneficiary]:
-    """Token-prefix match over saved beneficiaries.
-
-    "john" -> both Johns; "john rivera" -> exactly one; "maria" -> both Marias
-    (accent-insensitive).
-    """
     query = normalize(raw).split()
     if not query:
         return []

@@ -1,5 +1,3 @@
-"""Deterministic tests for the transfer rules: no model, no network."""
-
 from agents.send_money import state as st
 
 
@@ -40,7 +38,6 @@ def test_ambiguous_first_name_requires_clarification():
     assert d.pending_clarification.field == "beneficiary"
     assert {o.id for o in d.pending_clarification.options} == {"ben_001", "ben_002"}
     assert st.next_step(d)["action"] == "clarify"
-    # Resolving with the full name clears the clarification.
     st.apply_updates(d, beneficiary="John Rivera")
     assert d.pending_clarification is None and d.country == "HN"
 

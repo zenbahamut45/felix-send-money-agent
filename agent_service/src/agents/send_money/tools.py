@@ -1,7 +1,3 @@
-"""ADK function tools. Thin adapters: read the draft from session state, call
-the pure rules in ``state.py``, write the draft back, and return a snapshot
-that tells the model exactly what changed and what to do next."""
-
 from __future__ import annotations
 
 from typing import Optional
@@ -43,7 +39,6 @@ def update_transfer(
     """
     draft = st.load(tool_context.state)
     if draft.status in ("confirmed", "cancelled"):
-        # Any new details after a finished transfer begin a fresh one.
         draft = st.TransferDraft()
     result = st.apply_updates(
         draft,

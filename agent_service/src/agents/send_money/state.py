@@ -1,13 +1,4 @@
-"""Transfer draft: the agent's internal state and the deterministic rules over it.
-
-Design rule: the LLM decides *what the user meant*; this module decides *what
-is valid, what is missing and what to ask next*. Nothing here calls a model,
-so every rule is unit-testable and the flow cannot drift between runs.
-
-The draft lives in ADK session state under ``STATE_KEY`` as plain JSON, so it
-survives across turns, is persisted by whatever SessionService ADK is
-configured with, and is visible to any client through the session REST API.
-"""
+"""Transfer draft and the deterministic rules over it. No model calls."""
 
 from __future__ import annotations
 
@@ -35,8 +26,8 @@ Status = Literal["collecting", "ready_for_review", "confirmed", "cancelled"]
 
 class BeneficiaryRef(BaseModel):
     full_name: str
-    id: str | None = None  # set when it's a saved beneficiary
-    country: str | None = None  # saved beneficiaries are tied to a country
+    id: str | None = None
+    country: str | None = None
     preferred_method: str | None = None
 
     @property
@@ -79,24 +70,14 @@ class UpdateResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
-# --------------------------------------------------------------------------
-# Persistence helpers (session state <-> model)
-# --------------------------------------------------------------------------
-
-
 def load(state: Any) -> TransferDraft:
     raw = state.get(STATE_KEY) if state is not None else None
     return TransferDraft.model_validate(raw) if raw else TransferDraft()
 
 
 def save(state: Any, draft: TransferDraft) -> None:
-    # Assigning (not mutating) is what makes ADK record a state_delta.
+    # Reassign (don't mutate) so ADK records a state_delta.
     state[STATE_KEY] = draft.model_dump(mode="json")
-
-
-# --------------------------------------------------------------------------
-# Derived views
-# --------------------------------------------------------------------------
 
 
 def _corridor(draft: TransferDraft) -> catalog.Corridor | None:
@@ -104,7 +85,6 @@ def _corridor(draft: TransferDraft) -> catalog.Corridor | None:
 
 
 def send_amount_usd(draft: TransferDraft) -> float | None:
-    """Amount in USD the sender pays out (before fee), if computable."""
     if draft.amount is None:
         return None
     if draft.amount_currency == catalog.SOURCE_CURRENCY:
@@ -146,7 +126,6 @@ def missing_fields(draft: TransferDraft) -> list[str]:
 
 
 def next_step(draft: TransferDraft) -> dict:
-    """Single source of truth for 'what should the agent do next'."""
     if draft.status == "confirmed":
         return {"action": "done", "hint": "Transfer is confirmed. Offer to start a new one."}
     if draft.status == "cancelled":
@@ -178,7 +157,6 @@ def next_step(draft: TransferDraft) -> dict:
 
 
 def public_view(draft: TransferDraft) -> dict:
-    """Compact, model- and UI-friendly snapshot of the draft."""
     corridor = _corridor(draft)
     method = draft.delivery_method
     return {
@@ -195,14 +173,9 @@ def public_view(draft: TransferDraft) -> dict:
         "next_step": next_step(draft),
         "quote": quote(draft),
         "corrections_made": len(draft.corrections),
-        # Present once submitted, so the reference number is grounded state.
         "confirmation": draft.confirmation,
     }
 
-
-# --------------------------------------------------------------------------
-# Mutations
-# --------------------------------------------------------------------------
 
 _CURRENCY_WORDS = {
     "usd": "USD", "$": "USD", "dollar": "USD", "dollars": "USD", "us dollars": "USD", "dolares": "USD",
@@ -212,7 +185,6 @@ _CURRENCY_WORDS = {
 
 
 def _resolve_currency(raw: str, draft: TransferDraft) -> tuple[str | None, str | None]:
-    """Returns (iso_code, error)."""
     key = catalog.normalize(raw)
     if key in _CURRENCY_WORDS:
         return _CURRENCY_WORDS[key], None
@@ -235,7 +207,7 @@ def _check_limits(draft: TransferDraft, amount: float, currency: str, method: st
     probe = draft.model_copy(update={"amount": amount, "amount_currency": currency})
     usd = send_amount_usd(probe)
     if usd is None:
-        return None  # can't check until country is known; re-checked then
+        return None
     if usd < catalog.MIN_SEND_USD:
         return f"Minimum transfer is {catalog.MIN_SEND_USD:.2f} USD."
     if usd > catalog.MAX_SEND_USD:
@@ -258,7 +230,6 @@ def _apply_country(draft: TransferDraft, raw: str, result: UpdateResult) -> None
     draft.country = corridor.code
     result.applied.append("country")
 
-    # Cascade: anything that depended on the old country is re-validated.
     ben = draft.beneficiary
     if ben and ben.saved and ben.country != corridor.code:
         result.notes.append(
@@ -305,13 +276,10 @@ _VALID_NEW_NAME = re.compile(r"^[^\W\d_]+(?:[ '\-][^\W\d_]+)+$")
 def _apply_beneficiary(draft: TransferDraft, raw: str, result: UpdateResult) -> None:
     raw = raw.strip()
 
-    # A saved-recipient id (the clarification options carry these) is exact.
     by_id = catalog.get_beneficiary(raw)
     if by_id:
         matches = [by_id]
     else:
-        # "John Rivera (Honduras)" — echoing an option label — is a name plus
-        # a country hint, not a new recipient called "John Rivera (Honduras)".
         hint_country = None
         if m := _NAME_WITH_HINT.match(raw):
             raw = m.group("name").strip()
@@ -319,7 +287,6 @@ def _apply_beneficiary(draft: TransferDraft, raw: str, result: UpdateResult) -> 
             hint_country = corridor.code if corridor else None
         matches = catalog.search_beneficiaries(raw)
 
-        # Narrow ambiguous matches with what we know: the hint, then the draft's country.
         for code in (hint_country, draft.country):
             if len(matches) > 1 and code:
                 in_country = [b for b in matches if b.country == code]
@@ -347,7 +314,6 @@ def _apply_beneficiary(draft: TransferDraft, raw: str, result: UpdateResult) -> 
         result.notes.append("Recipient is ambiguous; clarification needed before continuing.")
         return
 
-    # No saved match: treat as a new recipient, but require a plausible full name.
     if len(raw.split()) < 2 or not _VALID_NEW_NAME.match(raw):
         draft.pending_clarification = Clarification(
             field="beneficiary",
@@ -416,9 +382,7 @@ def apply_updates(
     currency: str | None = None,
     delivery_method: str | None = None,
 ) -> UpdateResult:
-    """Apply any subset of field values. Order matters: country first so it
-    can disambiguate the recipient and gate delivery methods; amount before
-    delivery method so cash-pickup limits are checked against the new amount."""
+    """Country first (it disambiguates recipients and gates methods), amount before method (pickup caps)."""
     result = UpdateResult()
     if draft.status in ("confirmed", "cancelled"):
         result.errors.append(f"This transfer is already {draft.status}. Start a new transfer to make changes.")
@@ -440,7 +404,6 @@ def apply_updates(
 
 
 def confirm(draft: TransferDraft) -> tuple[dict | None, str | None]:
-    """Finalize a complete draft. Returns (confirmation, error)."""
     if draft.status == "confirmed":
         return draft.confirmation, None
     if draft.status != "ready_for_review":

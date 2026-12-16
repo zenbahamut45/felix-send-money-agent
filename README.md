@@ -27,7 +27,7 @@ keeps an explicit, inspectable state on every turn.
 | Track the flow's internal state | A typed `TransferDraft` (Pydantic) lives in **ADK session state** (`state["transfer"]`). It persists across turns and is readable over REST | `test_state_roundtrip_through_session_dict`, the Streamlit state panel |
 | Confirmation summary at the end | `confirm_transfer` returns a JSON receipt (reference, recipient, destination, delivery, full quote), and the agent also gives a natural-language summary | `test_confirm_produces_summary_and_locks_draft` |
 | *Optional:* handle ambiguity ("to John") | Two saved Johns trigger a `pending_clarification` with options. A known country narrows the match. An unknown single name asks for a full name | `test_ambiguous_first_name_requires_clarification`, `test_known_country_disambiguates_recipient` |
-| Stay within ADK's flow model, no custom routers | One `LlmAgent` run by ADK's `Runner`, served by ADK's own `get_fast_api_app`. No hand-written routing, intent classifier or HTTP routes | `agent_service/main.py` |
+| Stay within ADK's flow model, no custom routers | One `LlmAgent` run by ADK's `Runner`. The agent endpoints are ADK's own `get_fast_api_app`, mounted into the service. No hand-written agent routing or intent classifier | `agent_service/src/agents/router.py` |
 | Simulated validation / lookups | `catalog.py`: 6 corridors, FX rates, fees, delivery methods, limits, saved recipients | — |
 
 ---
@@ -38,7 +38,7 @@ keeps an explicit, inspectable state on every turn.
 flowchart LR
   U([User]) -->|HTTPS| UI[Streamlit UI :8501<br/>chat · state panel · trace]
   UI -->|REST: /apps/.../sessions, /run| API
-  subgraph API[agent-api :8080 — ADK get_fast_api_app]
+  subgraph API[agent-api :8080 — FastAPI + mounted ADK app]
     R[ADK Runner] --> S[(SessionService<br/>state.transfer)]
     R --> A[LlmAgent send_money_agent<br/>InstructionProvider + 6 tools]
     A --> RULES[state.py rules<br/>+ catalog.py mock data]
@@ -136,11 +136,13 @@ instruction requires a summary followed by an explicit "yes" before
 `confirm_transfer`, and the tool refuses an incomplete draft regardless. After
 confirmation the draft is locked; any new details start a fresh transfer.
 
-**9. The REST layer is ADK's own.**
-`get_fast_api_app` already provides session CRUD, `/run`, `/run_sse` and
-`/health`, all running through the same Runner. Writing my own routes would
-have duplicated it and moved away from ADK's patterns. The UI reads agent state
-straight from `GET /apps/send_money/users/{user}/sessions/{id}`.
+**9. The agent's REST layer is ADK's own.**
+`src/main.py` sets up logging and a FastAPI app, includes each feature's
+router (`health/`) and mounts ADK's `get_fast_api_app` (built in
+`agents/router.py`) for session CRUD, `/run` and `/run_sse`, all running
+through the same Runner. Writing my own agent routes would have duplicated it
+and moved away from ADK's patterns. The UI reads agent state straight from
+`GET /apps/send_money/users/{user}/sessions/{id}`.
 
 ### Alternatives I'd discuss
 
@@ -217,16 +219,16 @@ point `ADC_PATH` at any existing file, or remove the volume.
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r agent_service/requirements-dev.txt -r streamlit_app/requirements.txt
 set -a; source .env; set +a
-(cd agent_service && python main.py)                         # :8080
+python agent_service/src/main.py                             # :8080
 (cd streamlit_app && streamlit run app.py)                   # :8501
-# or ADK's built-in dev UI:  cd agent_service && adk web agents
+# or ADK's built-in dev UI:  adk web agent_service/src/agents
 ```
 
 ### Tests
 
 ```bash
 cd agent_service
-pytest                          # 29 deterministic tests, no API key needed
+pytest                          # 31 deterministic tests, no API key needed
 RUN_LIVE_TESTS=1 pytest -s      # + 3 multi-turn conversations against Gemini
 ```
 
@@ -255,14 +257,22 @@ curl -s localhost:8080/apps/send_money/users/me/sessions/$SID | jq .state.transf
 
 ```
 agent_service/
-  main.py                      # ADK get_fast_api_app → uvicorn (REST entry point)
-  agents/send_money/
-    agent.py                   # root_agent: LlmAgent + callback + tools
-    prompts.py                 # base instruction + InstructionProvider (live state)
-    tools.py                   # ADK function tools (thin adapters)
-    state.py                   # TransferDraft model + deterministic rules
-    catalog.py                 # mock corridors, FX, fees, methods, recipients
-    tracing.py                 # ADK plugin: enrich OTel spans for Langfuse
+  src/
+    main.py                    # logging, FastAPI app, routers, ADK mount, uvicorn
+    core/
+      config.py                # settings from env
+      logging.py               # log format and levels
+      telemetry.py             # drop upstream trace context, no HTTP spans
+    health/router.py           # GET /health
+    agents/
+      router.py                # ADK get_fast_api_app (sessions, /run, /run_sse)
+      send_money/
+        agent.py               # root_agent: LlmAgent + callback + tools
+        prompts.py             # base instruction + InstructionProvider (live state)
+        tools.py               # ADK function tools (thin adapters)
+        state.py               # TransferDraft model + deterministic rules
+        catalog.py             # mock corridors, FX, fees, methods, recipients
+        tracing.py             # ADK plugin: enrich OTel spans for Langfuse
   tests/                       # unit tests + live conversation tests
   Dockerfile
 streamlit_app/
@@ -348,7 +358,7 @@ flowchart LR
 **Tracing: ADK-native, no SDK.** ADK already emits OpenTelemetry spans (one per
 turn, agent, model call and tool) and exports them over OTLP when
 `OTEL_EXPORTER_OTLP_TRACES_*` is set. Langfuse ingests OTLP directly. A small
-**ADK plugin** ([`tracing.py`](agent_service/agents/send_money/tracing.py)) adds
+**ADK plugin** ([`tracing.py`](agent_service/src/agents/send_money/tracing.py)) adds
 what an observability tool needs, using ADK's own hook points:
 
 | Hook | Adds to the span |
@@ -385,7 +395,7 @@ links to its judge trace.
 > `traceparent` header that is usually *unsampled*, and OpenTelemetry's default
 > parent-based sampler then drops every span of the request. I reproduced it
 > locally by sending the same header. The API now strips upstream trace context
-> (`DropUpstreamTraceContext` in `main.py`, with a unit test), so every turn is
+> (`DropUpstreamTraceContext` in `core/telemetry.py`, with a unit test), so every turn is
 > its own trace.
 Local traces are tagged `environment=local`; Cloud Run traces are tagged
 `environment=production`.

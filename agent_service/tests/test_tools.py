@@ -1,5 +1,3 @@
-"""Tool adapters against a stand-in ToolContext (tools only touch `.state`)."""
-
 from types import SimpleNamespace
 
 from agents.send_money import tools
@@ -27,7 +25,6 @@ def test_full_flow_to_confirmation():
     assert tools.get_transfer_status(c)["status"] == "ready_for_review"
     out = tools.confirm_transfer(c)
     assert out["confirmation"]["beneficiary"]["name"] == "John Rivera"
-    # The snapshot the model and the judge see carries the receipt too.
     assert tools.get_transfer_status(c)["confirmation"]["reference"] == out["confirmation"]["reference"]
     assert out["confirmation"]["amounts"]["receive_currency"] == "HNL"
 

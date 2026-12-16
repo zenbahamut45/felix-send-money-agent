@@ -1,14 +1,4 @@
-"""Keyless OpenAI-compatible proxy to Gemini on Vertex AI.
-
-Langfuse's LLM-as-a-judge needs an "LLM connection". Its native Vertex AI
-option only accepts a service-account JSON key. Instead, Langfuse talks to
-this proxy as an OpenAI-compatible provider, and the proxy authenticates to
-Vertex with Application Default Credentials: a mounted gcloud ADC file
-locally, Workload Identity on GKE. No long-lived keys exist anywhere.
-
-Vertex exposes an OpenAI-compatible Chat Completions endpoint, so the proxy
-only swaps auth and the model prefix; request and response bodies pass through.
-"""
+"""Keyless OpenAI-compatible proxy to Gemini on Vertex AI (ADC / Workload Identity) for Langfuse's judge."""
 
 from __future__ import annotations
 
@@ -24,7 +14,6 @@ from starlette.background import BackgroundTask
 PROJECT = os.environ["GOOGLE_CLOUD_PROJECT"]
 LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "global")
 MODELS = [m.strip() for m in os.getenv("PROXY_MODELS", "gemini-3.5-flash").split(",") if m.strip()]
-# Shared token so the proxy isn't an open relay to your Vertex quota.
 PROXY_TOKEN = os.getenv("PROXY_TOKEN", "")
 
 HOST = "aiplatform.googleapis.com" if LOCATION == "global" else f"{LOCATION}-aiplatform.googleapis.com"

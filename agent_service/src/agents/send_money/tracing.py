@@ -1,19 +1,4 @@
-"""ADK plugin that makes the agent's OpenTelemetry spans useful in Langfuse.
-
-ADK already emits a span per turn (`invoke_workflow`), per agent, per model
-call (with token usage) and per tool. On their own those spans lack what an observability tool
-needs: the turn's user message and final reply, the session/user ids that
-group turns into a conversation, and tool inputs/outputs. This plugin adds
-them through ADK's own hook points, so no agent code changes.
-
-Attributes follow Langfuse's OpenTelemetry mapping
-(https://langfuse.com/integrations/native/opentelemetry):
-  langfuse.observation.input / .output   -> what evaluators read
-  langfuse.session.id / langfuse.user.id -> Sessions & Users views
-  langfuse.observation.metadata.*        -> transfer state for the judge
-
-It is a no-op when tracing isn't configured (spans aren't recording).
-"""
+"""ADK plugin that adds Langfuse attributes (input/output, session, user, state) to ADK spans."""
 
 from __future__ import annotations
 
@@ -29,7 +14,6 @@ from opentelemetry.sdk.trace import Span, SpanProcessor
 
 from . import state as st
 
-# (session_id, user_id) for the turn being processed; read by the processor.
 _turn_ids: ContextVar[tuple[str, str] | None] = ContextVar("send_money_turn_ids", default=None)
 
 
@@ -44,8 +28,7 @@ def _text(content: types.Content | None) -> str:
 
 
 class SessionAttributesProcessor(SpanProcessor):
-    """Stamps session/user ids on every span started during a turn, so
-    Langfuse can filter and group any observation, not just the root."""
+    """Stamp session/user ids on every span in the turn."""
 
     def on_start(self, span: Span, parent_context: otel_context.Context | None = None) -> None:
         ids = _turn_ids.get()
@@ -54,7 +37,7 @@ class SessionAttributesProcessor(SpanProcessor):
             span.set_attribute("langfuse.session.id", session_id)
             span.set_attribute("langfuse.user.id", user_id)
 
-    def on_end(self, span) -> None:  # pragma: no cover - nothing to do
+    def on_end(self, span) -> None:
         pass
 
 
@@ -65,7 +48,6 @@ class LangfuseTracingPlugin(BasePlugin):
         self._processor_attached = False
 
     def _attach_processor(self) -> None:
-        # ADK installs its SDK TracerProvider lazily, so attach on first use.
         if self._processor_attached:
             return
         provider = trace.get_tracer_provider()
@@ -91,8 +73,6 @@ class LangfuseTracingPlugin(BasePlugin):
         return None
 
     async def before_agent_callback(self, *, agent, callback_context) -> None:
-        # The invoke_agent span sits between the turn and the model/tool calls;
-        # give it the same input/output so no node in the tree is blank.
         span = trace.get_current_span()
         turn = self._turns.get(callback_context.invocation_id)
         if turn is not None and span.is_recording():
@@ -123,7 +103,6 @@ class LangfuseTracingPlugin(BasePlugin):
         span = turn["span"]
         reply = "\n\n".join(turn["reply"])
         span.set_attribute("langfuse.observation.output", reply)
-        # The judge compares the reply against this snapshot.
         span.set_attribute("langfuse.observation.metadata.transfer_state", _json(st.public_view(draft)))
         span.set_attribute("langfuse.trace.metadata.transfer_status", draft.status)
         return None

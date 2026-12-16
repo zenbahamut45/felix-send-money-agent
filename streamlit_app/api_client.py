@@ -11,7 +11,6 @@ TIMEOUT = 90
 
 
 def _get(d: dict, *keys):
-    """Read a key that may be camelCase or snake_case."""
     for k in keys:
         if k in d:
             return d[k]
@@ -28,8 +27,6 @@ class AgentClient:
     def __init__(self, base_url: str, app_name: str = "send_money"):
         self.base_url = base_url.rstrip("/")
         self.app_name = app_name
-        # On Cloud Run the API is private; the UI's service account mints an
-        # ID token for it. Locally this is off.
         self.use_id_token = os.getenv("AGENT_API_USE_ID_TOKEN", "false").lower() == "true"
 
     def _headers(self) -> dict:

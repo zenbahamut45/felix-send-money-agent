@@ -1,17 +1,4 @@
-"""Idempotently configure Langfuse LLM-as-a-judge for the Send Money agent.
-
-Creates (or updates):
-  1. An LLM connection "vertex-proxy": the keyless OpenAI-compatible proxy in
-     front of Gemini on Vertex AI (observability/vertex_proxy).
-  2. Two LLM-as-a-judge evaluators:
-       - turn_quality       NUMERIC 0..1  conversational quality of one turn
-       - grounded_in_state  BOOLEAN       reply is consistent with the agent's state
-  3. An evaluation rule that runs both on every agent turn: the root
-     observation of each `send_money_turn` trace, which the ADK tracing plugin
-     enriches with the user message, the reply and a transfer-state snapshot.
-
-Usage (reads .env):  python observability/setup_langfuse.py
-"""
+"""Idempotently create the Langfuse judge connection, evaluators and rule. Usage: python observability/setup_langfuse.py"""
 
 from __future__ import annotations
 
@@ -157,8 +144,6 @@ def main() -> None:
         "name": RULE_NAME,
         "enabled": True,
         "sampling": 1,
-        # Each agent turn is one trace; its root observation carries the user
-        # message, the reply and the transfer-state snapshot.
         "filter": [
             {"type": "stringOptions", "column": "traceName", "operator": "any of", "value": [TRACE_NAME]},
             {"type": "boolean", "column": "isRootObservation", "operator": "=", "value": True},

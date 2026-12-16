@@ -1,9 +1,4 @@
-"""Streamlit test harness for the Send Money agent.
-
-Left: the conversation. Right: the agent's internal state, read straight from
-the ADK session (the same JSON the agent's tools write), so you can watch what
-it has gathered, what's pending and what it will ask next.
-"""
+"""Streamlit test harness: chat on the left, live agent state on the right."""
 
 from __future__ import annotations
 
@@ -43,7 +38,6 @@ SCENARIOS = {
 st.set_page_config(page_title="Félix · Send Money Agent", page_icon="💸", layout="wide")
 
 
-# ---------------------------------------------------------------- access gate
 if PASSCODE and not st.session_state.get("authed"):
     st.title("💸 Send Money Agent")
     code = st.text_input("Demo passcode", type="password")
@@ -55,7 +49,6 @@ if PASSCODE and not st.session_state.get("authed"):
     st.stop()
 
 
-# ---------------------------------------------------------------- session
 client = AgentClient(API_URL)
 
 
@@ -89,7 +82,6 @@ if "session_id" not in st.session_state:
         st.stop()
 
 
-# ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("💸 Send Money Agent")
     st.caption("Google ADK · Gemini · Félix technical assessment")
@@ -122,13 +114,11 @@ with st.sidebar:
             "Supported: Mexico, Guatemala, Honduras, El Salvador, Colombia, Dominican Republic"
         )
 
-# Play scripted scenarios one message per rerun so the UI updates between turns.
 if st.session_state.get("pending_script"):
     send(st.session_state.pending_script.pop(0))
     st.rerun()
 
 
-# ---------------------------------------------------------------- layout
 chat_col, state_col = st.columns([3, 2], gap="large")
 
 with chat_col:
@@ -146,7 +136,6 @@ with chat_col:
                             st.code(json.dumps(t["args"], indent=2, ensure_ascii=False), language="json")
                         else:
                             resp = t["response"]
-                            # Keep the trace focused on what changed this call.
                             short = {k: v for k, v in resp.items() if k != "transfer"} or resp
                             st.markdown(f"**← `{t['name']}`**")
                             st.code(json.dumps(short, indent=2, ensure_ascii=False), language="json")
@@ -158,7 +147,6 @@ with state_col:
     icon, label = STATUS_BADGE.get(status, ("⚪", status))
     st.markdown(f"**Status:** {icon} {label}")
 
-    # Recompute the same view the agent sees, from the raw draft.
     ben = draft.get("beneficiary") or {}
     values = {
         "beneficiary": ben.get("full_name") and f"{ben['full_name']}{'' if ben.get('id') else ' (new)'}",
@@ -197,7 +185,6 @@ with state_col:
         st.json(st.session_state.agent_state or {})
 
 
-# ---------------------------------------------------------------- input
 if prompt := st.chat_input("Type a message…"):
     send(prompt)
     st.rerun()
