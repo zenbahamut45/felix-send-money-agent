@@ -90,6 +90,23 @@ class LangfuseTracingPlugin(BasePlugin):
             })
         return None
 
+    async def before_agent_callback(self, *, agent, callback_context) -> None:
+        # The invoke_agent span sits between the turn and the model/tool calls;
+        # give it the same input/output so no node in the tree is blank.
+        span = trace.get_current_span()
+        turn = self._turns.get(callback_context.invocation_id)
+        if turn is not None and span.is_recording():
+            turn["agent_span"] = span
+            span.set_attribute("langfuse.observation.input", _text(callback_context.user_content))
+        return None
+
+    async def after_agent_callback(self, *, agent, callback_context) -> None:
+        turn = self._turns.get(callback_context.invocation_id)
+        span = (turn or {}).get("agent_span")
+        if span is not None and span.is_recording():
+            span.set_attribute("langfuse.observation.output", "\n\n".join(turn["reply"]))
+        return None
+
     async def on_event_callback(self, *, invocation_context, event) -> None:
         turn = self._turns.get(invocation_context.invocation_id)
         if turn is not None and event.author != "user" and not event.partial:
@@ -104,7 +121,8 @@ class LangfuseTracingPlugin(BasePlugin):
             return None
         draft = st.load(invocation_context.session.state)
         span = turn["span"]
-        span.set_attribute("langfuse.observation.output", "\n\n".join(turn["reply"]))
+        reply = "\n\n".join(turn["reply"])
+        span.set_attribute("langfuse.observation.output", reply)
         # The judge compares the reply against this snapshot.
         span.set_attribute("langfuse.observation.metadata.transfer_state", _json(st.public_view(draft)))
         span.set_attribute("langfuse.trace.metadata.transfer_status", draft.status)

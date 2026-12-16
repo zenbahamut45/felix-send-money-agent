@@ -355,11 +355,30 @@ what an observability tool needs, using ADK's own hook points:
 |---|---|
 | `before_run_callback` | the user message (input), session id and user id, trace name `send_money_turn` |
 | `on_event_callback` / `after_run_callback` | the final reply (output) and a **transfer-state snapshot** (metadata) |
+| `before_agent_callback` / `after_agent_callback` | the same input/output on the `invoke_agent` span |
 | `after_tool_callback` | tool arguments and result |
 | span processor | session and user id on every child span |
 
+Every model call's prompt and response (including the function calls Gemini
+chose) are recorded **on its own span** through ADK's GenAI semantic
+conventions (`OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`,
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY`). The default
+`true` routes content to log events instead, which leaves Langfuse's
+generations empty. So one turn reads as a single connected chain:
+
+```
+send_money_turn  in: "Send 100 dollars to John"            out: "I found more than one John…"
+└─ invoke_agent  (same in/out)
+   ├─ generate_content  out: update_transfer(amount=100, beneficiary="John")
+   ├─ update_transfer   in: {amount, beneficiary}  out: {applied, notes: "Recipient is ambiguous…", next_step}
+   └─ generate_content  out: "I found more than one John…"
+```
+
 FastAPI's own HTTP spans are switched off, so each trace is exactly one agent
 turn, and all of a conversation's turns group under one Langfuse **session**.
+The judge's own LLM calls are separate traces by Langfuse's design (environment
+`langfuse-llm-as-a-judge`). Their scores attach to the turn, and each score
+links to its judge trace.
 
 > **Production gotcha (found and fixed):** traces worked locally but none
 > arrived from Cloud Run, with no errors anywhere. Cloud Run's front end adds a
@@ -425,9 +444,6 @@ PROJECT_ID=<project> ./deploy/gke/deploy_langfuse.sh   # Helm, proxy, viewer, ev
 - **Offline evals.** Langfuse scores live traffic. Next, run the same judges
   over a Langfuse **dataset** of scripted conversations in CI (Langfuse
   experiments), so a prompt change is gated on scores before it ships.
-- **Model output on generation spans.** ADK records token usage on its
-  `generate_content` spans but not the response text. The turn-level output
-  carries the reply, which is what the judges use.
 - **Langfuse on one node.** Fine for a demo. For production, use managed
   Postgres (Cloud SQL), Memorystore, GCS instead of SeaweedFS, and replicated
   ClickHouse.
