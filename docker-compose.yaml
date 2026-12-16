@@ -1,0 +1,25 @@
+name: felix-send-money
+
+services:
+  agent-api:
+    build: ./agent_service
+    env_file: .env
+    environment:
+      PORT: "8080"
+      # Vertex AI path: mount your gcloud Application Default Credentials.
+      GOOGLE_APPLICATION_CREDENTIALS: /secrets/adc.json
+    volumes:
+      - ${ADC_PATH:-~/.config/gcloud/application_default_credentials.json}:/secrets/adc.json:ro
+    ports:
+      - "8080:8080"
+
+  streamlit:
+    build: ./streamlit_app
+    env_file: .env
+    environment:
+      AGENT_API_URL: http://agent-api:8080
+    ports:
+      - "8501:8501"
+    depends_on:
+      agent-api:
+        condition: service_healthy

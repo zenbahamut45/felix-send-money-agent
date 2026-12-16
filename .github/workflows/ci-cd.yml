@@ -1,0 +1,145 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      live_tests:
+        description: "Also run live Gemini conversation tests"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT_ID: john-interview-felix
+  REGION: us-central1
+  AR_REPO: felix
+  WIF_PROVIDER: projects/377209177156/locations/global/workloadIdentityPools/github/providers/github-oidc
+  DEPLOY_SA: github-deployer@john-interview-felix.iam.gserviceaccount.com
+  API_SA: agent-api@john-interview-felix.iam.gserviceaccount.com
+  UI_SA: streamlit-ui@john-interview-felix.iam.gserviceaccount.com
+  MODEL: gemini-3.5-flash
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: agent_service/requirements*.txt
+      - run: pip install -r agent_service/requirements-dev.txt
+      - run: pytest -q
+        working-directory: agent_service
+
+  live-tests:
+    name: Live Gemini tests
+    if: github.event_name == 'workflow_dispatch' && inputs.live_tests
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+      - run: pip install -r agent_service/requirements-dev.txt
+      - run: pytest -q -s tests/test_conversation_live.py
+        working-directory: agent_service
+        env:
+          RUN_LIVE_TESTS: "1"
+          GOOGLE_GENAI_USE_ENTERPRISE: "TRUE"
+          GOOGLE_CLOUD_PROJECT: ${{ env.PROJECT_ID }}
+          GOOGLE_CLOUD_LOCATION: global
+          SEND_MONEY_MODEL: ${{ env.MODEL }}
+
+  deploy:
+    name: Build & deploy to Cloud Run
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token -> Workload Identity Federation (no JSON keys)
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push images
+        run: |
+          REG="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}"
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build -t "$REG/agent-api:${GITHUB_SHA}" ./agent_service
+          docker build -t "$REG/streamlit:${GITHUB_SHA}" ./streamlit_app
+          docker push "$REG/agent-api:${GITHUB_SHA}"
+          docker push "$REG/streamlit:${GITHUB_SHA}"
+          echo "REG=$REG" >> "$GITHUB_ENV"
+
+      # Private: only identities with run.invoker (the UI's SA) can call it.
+      # max-instances=1 because sessions are held in memory (see README).
+      - name: Deploy agent-api (private)
+        run: |
+          gcloud run deploy agent-api \
+            --image "$REG/agent-api:${GITHUB_SHA}" \
+            --region "$REGION" --project "$PROJECT_ID" \
+            --service-account "$API_SA" \
+            --no-allow-unauthenticated \
+            --min-instances 0 --max-instances 1 \
+            --cpu 1 --memory 1Gi --timeout 300 \
+            --set-env-vars "GOOGLE_GENAI_USE_ENTERPRISE=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,SEND_MONEY_MODEL=${MODEL}" \
+            --quiet
+          API_URL=$(gcloud run services describe agent-api --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)')
+          echo "API_URL=$API_URL" >> "$GITHUB_ENV"
+          gcloud run services add-iam-policy-binding agent-api \
+            --region "$REGION" --project "$PROJECT_ID" \
+            --member "serviceAccount:${UI_SA}" --role roles/run.invoker --quiet >/dev/null
+
+      # Public, gated by a passcode from Secret Manager. Session affinity keeps
+      # each browser's Streamlit websocket on the same instance.
+      - name: Deploy streamlit (public)
+        run: |
+          gcloud run deploy streamlit \
+            --image "$REG/streamlit:${GITHUB_SHA}" \
+            --region "$REGION" --project "$PROJECT_ID" \
+            --service-account "$UI_SA" \
+            --allow-unauthenticated \
+            --port 8501 --session-affinity \
+            --min-instances 0 --max-instances 2 \
+            --cpu 1 --memory 512Mi --timeout 3600 \
+            --set-env-vars "AGENT_API_URL=${API_URL},AGENT_API_USE_ID_TOKEN=true" \
+            --set-secrets "APP_PASSCODE=app-passcode:latest" \
+            --quiet
+          UI_URL=$(gcloud run services describe streamlit --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)')
+          echo "### 🚀 Deployed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- UI: $UI_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Agent API (private): $API_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "UI_URL=$UI_URL" >> "$GITHUB_ENV"
+
+      - name: Smoke test
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$UI_URL/_stcore/health")
+          echo "UI health: $code"; test "$code" = "200"
+          # The API must reject anonymous callers.
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/health")
+          echo "Anonymous API call: $code (expect 403)"; test "$code" = "403"
