@@ -12,7 +12,7 @@ keeps an explicit, inspectable state on every turn.
 | **Test UI** | Streamlit: chat, live agent-state panel, per-turn tool trace, one-click scenarios |
 | **Run locally** | `docker compose up --build` → http://localhost:8501 |
 | **Diagram** | [`docs/architecture.drawio`](docs/architecture.drawio) (open in [draw.io](https://app.diagrams.net) or the VS Code draw.io extension) |
-| **Live demo** | _link added after deployment_ |
+| **Live demo** | https://streamlit-bdjjyas7fq-uc.a.run.app (passcode shared separately) |
 
 ---
 
@@ -283,16 +283,36 @@ María Fernanda Ruiz (CO), Carlos Mendoza (GT).
 
 ---
 
-## 8. Deployment
+## 8. Deployment (GCP Cloud Run + GitHub Actions)
 
-_Planned (next phase):_ two Cloud Run services built from the same Dockerfiles.
-The Streamlit service is public behind a passcode. The agent API is private:
-IAM `run.invoker` is granted only to the UI's service account, and the UI
-calls it with a Google ID token, which `api_client.py` already supports through
-`AGENT_API_USE_ID_TOKEN=true`. Gemini is called through Vertex AI with the
-service account, so no keys are stored. GitHub Actions runs the tests, builds
-to Artifact Registry and deploys, authenticating with Workload Identity
-Federation.
+```mermaid
+flowchart LR
+  GH[push to main] --> T[Unit tests]
+  T --> B[Build 2 images → Artifact Registry]
+  B --> D1[Deploy agent-api<br/>private, max 1 instance]
+  D1 --> I[Grant UI SA run.invoker on agent-api]
+  I --> D2[Deploy streamlit<br/>public + passcode]
+  D2 --> S[Smoke test: UI 200, anonymous API 403]
+```
+
+| Piece | How |
+|---|---|
+| **Auth from GitHub** | Workload Identity Federation. GitHub's OIDC token is exchanged for the `github-deployer` SA. The provider only trusts this repo (`attribute-condition`), and **no JSON keys exist**. |
+| **agent-api** | Cloud Run, `--no-allow-unauthenticated`. Runs as `agent-api` SA with only `roles/aiplatform.user` (Gemini on Vertex AI). |
+| **streamlit** | Cloud Run, public, `--session-affinity` for Streamlit's websocket. Runs as `streamlit-ui` SA, which holds `run.invoker` on agent-api and nothing else. Calls the API with a Google **ID token** minted from the metadata server. |
+| **Passcode** | Secret Manager `app-passcode`, mounted as `APP_PASSCODE`. Only the UI SA can read it. |
+| **Least privilege** | Three service accounts, one job each. The deployer can deploy and push images but can't read the secret. |
+| **Smoke test** | After deploy, CI checks that the UI is healthy **and** that an anonymous call to the API is rejected (403). |
+
+**Reproducing it in another project:**
+
+```bash
+PROJECT_ID=<your-project> GITHUB_REPO=<owner/repo> ./deploy/setup_gcp.sh   # idempotent
+# put the printed WIF_PROVIDER / DEPLOY_SA into .github/workflows/ci-cd.yml, then push to main
+gcloud secrets versions access latest --secret app-passcode --project <your-project>
+```
+
+The live Gemini tests can also run in CI: **Actions → CI/CD → Run workflow → live_tests**.
 
 ## 9. Limitations and what I'd do next
 
