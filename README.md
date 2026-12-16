@@ -9,7 +9,8 @@ keeps an explicit, inspectable state on every turn.
 | | |
 |---|---|
 | **Agent API** | FastAPI service (`agent_service/src/main.py`) mounting ADK's API server (`/run`, `/run_sse`, sessions). Dockerized |
-| **Test UI** | Streamlit: chat, live agent-state panel, per-turn tool trace, one-click scenarios |
+| **Test UI** | Streamlit, styled as a mobile messaging chat: live transfer-details panel, per-turn tool trace, one-click scenarios |
+| **Sessions** | Durable ADK sessions on **Vertex AI Agent Engine** (`agentengine://`), so conversations survive restarts and the API scales out |
 | **Run locally** | `docker compose up --build` → http://localhost:8501 |
 | **Diagram** | [`docs/architecture.drawio`](docs/architecture.drawio) (open in [draw.io](https://app.diagrams.net) or the VS Code draw.io extension) |
 | **Live demo** | https://streamlit-bdjjyas7fq-uc.a.run.app (passcode shared separately) |
@@ -169,7 +170,7 @@ it on every turn.**
 | **Stored** | `TransferDraft` (Pydantic) under `session.state["transfer"]`. `missing`, `next_step` and the quote are derived on read, never stored |
 | **Written** | Only by the tools, through `ToolContext.state`; each write becomes a `state_delta` event |
 | **Read** | By Gemini in every prompt (InstructionProvider), by the UI over REST, by Langfuse on every trace |
-| **Kept** | `InMemorySessionService` in the agent-api process (hence `max-instances 1`). `SESSION_SERVICE_URI=postgresql://…` or `agentengine://` makes it durable with no code change |
+| **Kept** | **Vertex AI Agent Engine Sessions** (ADK's `VertexAiSessionService`, `SESSION_SERVICE_URI=agentengine://…`). Sessions survive restarts and redeploys, and any Cloud Run instance can serve any conversation. Local runs default to `memory://` |
 
 `session.state["transfer"]` after "send 150 to John" → "the one in Honduras" →
 "actually make it 120" → "cash pickup":
@@ -300,6 +301,7 @@ observability/
   vertex_proxy/                # keyless OpenAI-compatible proxy → Vertex Gemini
 deploy/
   setup_gcp.sh                 # Cloud Run + CI/CD bootstrap (WIF, SAs, registry)
+  setup_agent_engine.py        # sessions-only Vertex AI Agent Engine (prints SESSION_SERVICE_URI)
   gke/                         # Langfuse on GKE: cluster, Helm values, manifests
 docs/architecture.drawio
 docker-compose.yaml
@@ -331,7 +333,7 @@ María Fernanda Ruiz (CO), Carlos Mendoza (GT).
 flowchart LR
   GH[push to main] --> T[Unit tests]
   T --> B[Build 2 images → Artifact Registry]
-  B --> D1[Deploy agent-api<br/>private, max 1 instance]
+  B --> D1[Deploy agent-api<br/>private, up to 3 instances]
   D1 --> I[Grant UI SA run.invoker on agent-api]
   I --> D2[Deploy streamlit<br/>public + passcode]
   D2 --> S[Smoke test: UI 200, anonymous API 403]
@@ -340,7 +342,8 @@ flowchart LR
 | Piece | How |
 |---|---|
 | **Auth from GitHub** | Workload Identity Federation. GitHub's OIDC token is exchanged for the `github-deployer` SA. The provider only trusts this repo (`attribute-condition`), and **no JSON keys exist**. |
-| **agent-api** | Cloud Run, `--no-allow-unauthenticated`. Runs as `agent-api` SA with only `roles/aiplatform.user` (Gemini on Vertex AI). |
+| **agent-api** | Cloud Run, `--no-allow-unauthenticated`, up to 3 instances. Runs as `agent-api` SA with only `roles/aiplatform.user` (Gemini and Agent Engine Sessions on Vertex AI). |
+| **Sessions** | A sessions-only Vertex AI Agent Engine in `us-central1`, created once by `deploy/setup_agent_engine.py`; its resource name is `SESSION_SERVICE_URI` in the workflow. |
 | **streamlit** | Cloud Run, public, `--session-affinity` for Streamlit's websocket. Runs as `streamlit-ui` SA, which holds `run.invoker` on agent-api and nothing else. Calls the API with a Google **ID token** minted from the metadata server. |
 | **Passcode** | Secret Manager `app-passcode`, mounted as `APP_PASSCODE`. Only the UI SA can read it. |
 | **Least privilege** | Three service accounts, one job each. The deployer can deploy and push images but can't read the secret. |
@@ -350,7 +353,8 @@ flowchart LR
 
 ```bash
 PROJECT_ID=<your-project> GITHUB_REPO=<owner/repo> ./deploy/setup_gcp.sh   # idempotent
-# put the printed WIF_PROVIDER / DEPLOY_SA into .github/workflows/ci-cd.yml, then push to main
+PROJECT_ID=<your-project> python deploy/setup_agent_engine.py                # prints SESSION_SERVICE_URI
+# put the printed WIF_PROVIDER / DEPLOY_SA / SESSION_SERVICE_URI into .github/workflows/ci-cd.yml, then push to main
 gcloud secrets versions access latest --secret app-passcode --project <your-project>
 ```
 
@@ -461,8 +465,10 @@ PROJECT_ID=<project> ./deploy/gke/deploy_langfuse.sh   # Helm, proxy, viewer, ev
 
 ## 10. Limitations and what I'd do next
 
-- **Sessions are in memory.** Switch `SESSION_SERVICE_URI` to Postgres/Cloud SQL
-  or `agentengine://` for multi-instance durability.
+- **Session retention.** Agent Engine keeps sessions until deleted; production
+  would set a TTL and per-user session listing/cleanup. Memory Bank (same
+  engine, `agentengine://` memory service) could remember recipients across
+  conversations.
 - **Mock data only.** `catalog.py` is the seam where real pricing, compliance
   and contacts services would plug in.
 - **Offline evals.** Langfuse scores live traffic. Next, run the same judges

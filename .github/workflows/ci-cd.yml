@@ -27,6 +27,8 @@ env:
   # Self-hosted Langfuse on GKE (deploy/gke). The OTLP auth header lives in
   # Secret Manager (langfuse-otlp-headers), created by deploy_langfuse.sh.
   LANGFUSE_OTLP_ENDPOINT: https://langfuse.35-186-225-215.sslip.io/api/public/otel/v1/traces
+  # ADK sessions on Vertex AI Agent Engine (deploy/setup_agent_engine.py).
+  SESSION_SERVICE_URI: agentengine://projects/377209177156/locations/us-central1/reasoningEngines/4771882388693188608
 
 jobs:
   test:
@@ -100,9 +102,8 @@ jobs:
           echo "REG=$REG" >> "$GITHUB_ENV"
 
       # Private: only identities with run.invoker (the UI's SA) can call it.
-      # max-instances=1 because sessions are held in memory (see README).
-      # Traces go to Langfuse on GKE; --no-cpu-throttling lets the batch span
-      # exporter flush after the response is sent.
+      # Sessions live in Agent Engine, so any instance can serve any session.
+      # --no-cpu-throttling lets the span exporter flush after the response.
       - name: Deploy agent-api (private)
         run: |
           gcloud run deploy agent-api \
@@ -110,9 +111,9 @@ jobs:
             --region "$REGION" --project "$PROJECT_ID" \
             --service-account "$API_SA" \
             --no-allow-unauthenticated \
-            --min-instances 0 --max-instances 1 \
+            --min-instances 0 --max-instances 3 \
             --cpu 1 --memory 1Gi --timeout 300 --no-cpu-throttling \
-            --set-env-vars "GOOGLE_GENAI_USE_ENTERPRISE=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,SEND_MONEY_MODEL=${MODEL},OTEL_SERVICE_NAME=send-money-agent,OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${LANGFUSE_OTLP_ENDPOINT},OTEL_BSP_SCHEDULE_DELAY=1000,OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental,OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY" \
+            --set-env-vars "GOOGLE_GENAI_USE_ENTERPRISE=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,SEND_MONEY_MODEL=${MODEL},SESSION_SERVICE_URI=${SESSION_SERVICE_URI},OTEL_SERVICE_NAME=send-money-agent,OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${LANGFUSE_OTLP_ENDPOINT},OTEL_BSP_SCHEDULE_DELAY=1000,OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental,OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY" \
             --set-secrets "OTEL_EXPORTER_OTLP_TRACES_HEADERS=langfuse-otlp-headers:latest" \
             --quiet
           # Serve the new revision even if traffic was pinned to an older one.
