@@ -13,11 +13,13 @@ import os
 
 from google.adk.agents import LlmAgent
 from google.adk.agents.callback_context import CallbackContext
+from google.adk.apps import App
 from google.genai import types
 
 from . import state as st
 from .prompts import build_instruction
 from .tools import ALL_TOOLS
+from .tracing import LangfuseTracingPlugin
 
 MODEL = os.getenv("SEND_MONEY_MODEL", "gemini-3.5-flash")
 
@@ -39,3 +41,8 @@ root_agent = LlmAgent(
     before_agent_callback=ensure_transfer_state,
     generate_content_config=types.GenerateContentConfig(temperature=0.2),
 )
+
+# The App wraps the agent with application-wide plugins. ADK's loader picks up
+# `app` before `root_agent`. The tracing plugin is inert unless OTLP export is
+# configured (see observability/).
+app = App(name="send_money", root_agent=root_agent, plugins=[LangfuseTracingPlugin()])

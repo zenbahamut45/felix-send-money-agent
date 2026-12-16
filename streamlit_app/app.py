@@ -17,6 +17,7 @@ from api_client import AgentClient
 
 API_URL = os.getenv("AGENT_API_URL", "http://localhost:8080")
 PASSCODE = os.getenv("APP_PASSCODE", "")
+LANGFUSE_UI_URL = os.getenv("LANGFUSE_UI_URL", "").rstrip("/")  # set only when Langfuse runs
 
 FIELDS = [
     ("beneficiary", "Recipient"),
@@ -108,6 +109,12 @@ with st.sidebar:
     ok = client.health()
     st.caption(f"API: `{API_URL}` {'✅' if ok else '❌'}")
     st.caption(f"Session: `{st.session_state.session_id[:8]}…`")
+    if LANGFUSE_UI_URL:
+        st.link_button(
+            "🔭 This conversation in Langfuse",
+            f"{LANGFUSE_UI_URL}/sessions/{st.session_state.session_id}",
+            use_container_width=True,
+        )
     with st.expander("Saved recipients (mock data)"):
         st.markdown(
             "- John Martinez · Mexico\n- John Rivera · Honduras\n- Maria Lopez · Mexico\n"

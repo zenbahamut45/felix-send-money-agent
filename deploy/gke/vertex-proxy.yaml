@@ -1,0 +1,50 @@
+# Keyless OpenAI-compatible proxy to Gemini on Vertex AI, used by Langfuse's
+# LLM-as-a-judge. Authenticates as GSA langfuse-judge (roles/aiplatform.user)
+# through GKE Workload Identity — no service-account keys.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vertex-proxy
+  annotations:
+    iam.gke.io/gcp-service-account: langfuse-judge@${PROJECT_ID}.iam.gserviceaccount.com
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vertex-proxy
+spec:
+  selector: {app: vertex-proxy}
+  ports:
+    - {port: 8000, targetPort: 8000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vertex-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: vertex-proxy}
+  template:
+    metadata:
+      labels: {app: vertex-proxy}
+    spec:
+      serviceAccountName: vertex-proxy
+      nodeSelector:
+        iam.gke.io/gke-metadata-server-enabled: "true"
+      containers:
+        - name: proxy
+          image: ${PROXY_IMAGE}
+          env:
+            - {name: GOOGLE_CLOUD_PROJECT, value: "${PROJECT_ID}"}
+            - {name: GOOGLE_CLOUD_LOCATION, value: global}
+            - {name: PROXY_MODELS, value: "${JUDGE_MODEL}"}
+            - name: PROXY_TOKEN
+              valueFrom: {secretKeyRef: {name: langfuse-bootstrap, key: proxy-token}}
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}

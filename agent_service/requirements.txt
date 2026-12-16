@@ -1,2 +1,5 @@
 google-adk==2.16.1
 uvicorn==0.57.0
+# Lets ADK's built-in OpenTelemetry export traces over OTLP/HTTP (to Langfuse).
+# Pinned to the newest SDK line ADK 2.16 supports.
+opentelemetry-exporter-otlp-proto-http==1.45.2

@@ -1,0 +1,57 @@
+# Single-pod ClickHouse for Langfuse (same shape as the local compose setup).
+# The Langfuse chart's bundled ClickHouse requires the (alpha) ClickHouse
+# operator plus a Keeper cluster; for a 1-node demo cluster we run it directly
+# and point the chart at it (clickhouse.deploy=false, cluster.enabled=false).
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-clickhouse
+  labels: {app: langfuse-clickhouse}
+spec:
+  selector: {app: langfuse-clickhouse}
+  ports:
+    - {name: http, port: 8123, targetPort: 8123}
+    - {name: native, port: 9000, targetPort: 9000}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: langfuse-clickhouse
+spec:
+  serviceName: langfuse-clickhouse
+  replicas: 1
+  selector:
+    matchLabels: {app: langfuse-clickhouse}
+  template:
+    metadata:
+      labels: {app: langfuse-clickhouse}
+    spec:
+      securityContext: {runAsUser: 101, runAsGroup: 101, fsGroup: 101}
+      containers:
+        - name: clickhouse
+          image: docker.io/clickhouse/clickhouse-server:26.3.62.3
+          env:
+            - {name: CLICKHOUSE_DB, value: default}
+            - {name: CLICKHOUSE_USER, value: clickhouse}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: {secretKeyRef: {name: langfuse-bootstrap, key: clickhouse-password}}
+          ports:
+            - {containerPort: 8123, name: http}
+            - {containerPort: 9000, name: native}
+          readinessProbe:
+            httpGet: {path: /ping, port: 8123}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /ping, port: 8123}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 500m, memory: 1536Mi}
+            limits: {memory: 3Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/clickhouse}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 20Gi}}

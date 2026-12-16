@@ -195,6 +195,8 @@ def public_view(draft: TransferDraft) -> dict:
         "next_step": next_step(draft),
         "quote": quote(draft),
         "corrections_made": len(draft.corrections),
+        # Present once submitted, so the reference number is grounded state.
+        "confirmation": draft.confirmation,
     }
 
 

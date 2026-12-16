@@ -31,5 +31,12 @@ app = get_fast_api_app(
     port=int(os.getenv("PORT", "8080")),
 )
 
+# --- Tracing -------------------------------------------------------------
+# ADK configures an OTLP exporter when OTEL_EXPORTER_OTLP_* is set (Langfuse
+# locally). FastAPI 0.16x also emits its own HTTP/operation spans; turn those
+# off so each trace's root is ADK's per-turn span, which the plugin enriches.
+if hasattr(app, "_telemetry"):
+    app._telemetry.update(tracing=False, operation_spans=False)
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")))

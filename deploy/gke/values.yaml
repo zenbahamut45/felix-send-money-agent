@@ -1,0 +1,86 @@
+# Helm values for langfuse/langfuse (chart 2.4.x, Langfuse v4) on a 1-node GKE cluster.
+# deploy_langfuse.sh passes the hostname-dependent values with --set.
+
+langfuse:
+  features:
+    telemetryEnabled: false
+    # Sign-up stays open only while deploy_langfuse.sh creates the shared viewer
+    # account, then the script upgrades the release with signUpDisabled=true.
+    signUpDisabled: false
+
+  resources:
+    requests: {cpu: 250m, memory: 768Mi}
+    limits: {memory: 2Gi}
+
+  additionalEnv:
+    # Headless init: org, project, API keys and the admin user.
+    - {name: LANGFUSE_INIT_ORG_ID, value: felix-demo}
+    - {name: LANGFUSE_INIT_ORG_NAME, value: Felix Demo}
+    - {name: LANGFUSE_INIT_PROJECT_ID, value: send-money-agent}
+    - {name: LANGFUSE_INIT_PROJECT_NAME, value: Send Money Agent}
+    - name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+      valueFrom: {secretKeyRef: {name: langfuse-bootstrap, key: public-key}}
+    - name: LANGFUSE_INIT_PROJECT_SECRET_KEY
+      valueFrom: {secretKeyRef: {name: langfuse-bootstrap, key: secret-key}}
+    - name: LANGFUSE_INIT_USER_EMAIL
+      valueFrom: {secretKeyRef: {name: langfuse-bootstrap, key: admin-email}}
+    - {name: LANGFUSE_INIT_USER_NAME, value: Admin}
+    - name: LANGFUSE_INIT_USER_PASSWORD
+      valueFrom: {secretKeyRef: {name: langfuse-bootstrap, key: admin-password}}
+    # Anyone who signs up lands in the demo project as a read-only VIEWER.
+    - {name: LANGFUSE_DEFAULT_ORG_ID, value: felix-demo}
+    - {name: LANGFUSE_DEFAULT_ORG_ROLE, value: VIEWER}
+    - {name: LANGFUSE_DEFAULT_PROJECT_ID, value: send-money-agent}
+    - {name: LANGFUSE_DEFAULT_PROJECT_ROLE, value: VIEWER}
+    # The judge's LLM connection targets the in-cluster proxy, which Langfuse's
+    # SSRF guard blocks unless whitelisted.
+    - {name: LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST, value: vertex-proxy.langfuse.svc.cluster.local}
+
+  web:
+    resources:
+      requests: {cpu: 250m, memory: 768Mi}
+      limits: {memory: 2Gi}
+  worker:
+    resources:
+      requests: {cpu: 250m, memory: 768Mi}
+      limits: {memory: 2Gi}
+
+  ingress:
+    enabled: true
+    className: ""
+    annotations:
+      kubernetes.io/ingress.class: gce
+      kubernetes.io/ingress.global-static-ip-name: langfuse-ip
+      networking.gke.io/managed-certificates: langfuse-cert
+      networking.gke.io/v1beta1.FrontendConfig: langfuse-https-redirect
+    hosts: []  # set by deploy_langfuse.sh
+    tls:
+      enabled: false  # TLS terminates at the Google load balancer (ManagedCertificate)
+
+postgresql:
+  deploy: true
+
+redis:
+  deploy: true
+
+# External single-pod ClickHouse (deploy/gke/clickhouse.yaml).
+clickhouse:
+  deploy: false
+  host: langfuse-clickhouse
+  auth:
+    username: clickhouse
+    existingSecret: langfuse-bootstrap
+    existingSecretKey: clickhouse-password
+  migration:
+    url: clickhouse://langfuse-clickhouse:9000
+  cluster:
+    enabled: false
+
+s3:
+  deploy: true
+  allInOne:
+    data:
+      size: 10Gi
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 1Gi}
