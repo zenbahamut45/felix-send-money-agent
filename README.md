@@ -8,7 +8,7 @@ keeps an explicit, inspectable state on every turn.
 
 | | |
 |---|---|
-| **Agent API** | ADK's FastAPI server (`/run`, `/run_sse`, sessions). Dockerized |
+| **Agent API** | FastAPI service (`agent_service/src/main.py`) mounting ADK's API server (`/run`, `/run_sse`, sessions). Dockerized |
 | **Test UI** | Streamlit: chat, live agent-state panel, per-turn tool trace, one-click scenarios |
 | **Run locally** | `docker compose up --build` → http://localhost:8501 |
 | **Diagram** | [`docs/architecture.drawio`](docs/architecture.drawio) (open in [draw.io](https://app.diagrams.net) or the VS Code draw.io extension) |
@@ -72,15 +72,18 @@ and an example correction cascade.
 
 ## 3. Key design decisions (and why)
 
-**1. The LLM interprets language and the code owns the rules.**
-The model's job is to understand what the user meant ("the one in Honduras",
-"make it 120", "pesos"). Everything with a correct answer lives in plain
-Python that never calls a model: validation, what's missing, what to ask next,
-limits and pricing. Three things follow from this:
+**1. The agent runs the conversation; its tools enforce the rules.**
+The model works out what the user meant ("the one in Honduras", "make it 120",
+"pesos"), decides which of its six tools to call, and writes every reply.
+Everything with a correct answer lives in plain Python that only runs inside
+those tools and never calls a model: validation, limits, pricing, what's
+missing and a suggested next question (derived from real dependencies: the
+country gates delivery methods, the amount gates the cash-pickup cap).
+Three things follow from this:
 - **Determinism:** the flow can't drift between runs, and the agent can't
   "forget" a field or confirm an incomplete transfer, because `confirm()` refuses.
-- **Testability:** 29 unit tests cover the business logic in under a second,
-  with no API key.
+- **Testability:** 31 unit tests cover the business logic and app wiring in
+  about a second, with no API key.
 - **Auditability:** for a financial product, the rules that decide what goes
   into a transfer are readable code, not prompt text.
 
@@ -156,6 +159,17 @@ and moved away from ADK's patterns. The UI reads agent state straight from
 ---
 
 ## 4. The state model
+
+**State is a typed draft in the ADK session. Only tools can change it, every
+change is recorded as a session event, and the model sees a fresh snapshot of
+it on every turn.**
+
+| | |
+|---|---|
+| **Stored** | `TransferDraft` (Pydantic) under `session.state["transfer"]`. `missing`, `next_step` and the quote are derived on read, never stored |
+| **Written** | Only by the tools, through `ToolContext.state`; each write becomes a `state_delta` event |
+| **Read** | By Gemini in every prompt (InstructionProvider), by the UI over REST, by Langfuse on every trace |
+| **Kept** | `InMemorySessionService` in the agent-api process (hence `max-instances 1`). `SESSION_SERVICE_URI=postgresql://…` or `agentengine://` makes it durable with no code change |
 
 `session.state["transfer"]` after "send 150 to John" → "the one in Honduras" →
 "actually make it 120" → "cash pickup":
