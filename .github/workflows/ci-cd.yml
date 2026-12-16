@@ -115,6 +115,8 @@ jobs:
             --set-env-vars "GOOGLE_GENAI_USE_ENTERPRISE=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,SEND_MONEY_MODEL=${MODEL},OTEL_SERVICE_NAME=send-money-agent,OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${LANGFUSE_OTLP_ENDPOINT},OTEL_BSP_SCHEDULE_DELAY=1000,OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true,ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=true" \
             --set-secrets "OTEL_EXPORTER_OTLP_TRACES_HEADERS=langfuse-otlp-headers:latest" \
             --quiet
+          # Serve the new revision even if traffic was pinned to an older one.
+          gcloud run services update-traffic agent-api --to-latest --region "$REGION" --project "$PROJECT_ID" --quiet
           API_URL=$(gcloud run services describe agent-api --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)')
           echo "API_URL=$API_URL" >> "$GITHUB_ENV"
           gcloud run services add-iam-policy-binding agent-api \

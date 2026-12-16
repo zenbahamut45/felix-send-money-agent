@@ -17,7 +17,7 @@ from google.adk.cli.fast_api import get_fast_api_app
 
 AGENTS_DIR = str(Path(__file__).parent / "agents")
 
-app = get_fast_api_app(
+fastapi_app = get_fast_api_app(
     agents_dir=AGENTS_DIR,
     # memory:// for local/demo. Swap for sqlite://, postgresql:// or
     # agentengine:// to persist sessions across restarts and instances.
@@ -35,8 +35,33 @@ app = get_fast_api_app(
 # ADK configures an OTLP exporter when OTEL_EXPORTER_OTLP_* is set (Langfuse
 # locally). FastAPI 0.16x also emits its own HTTP/operation spans; turn those
 # off so each trace's root is ADK's per-turn span, which the plugin enriches.
-if hasattr(app, "_telemetry"):
-    app._telemetry.update(tracing=False, operation_spans=False)
+if hasattr(fastapi_app, "_telemetry"):
+    fastapi_app._telemetry.update(tracing=False, operation_spans=False)
+
+
+class DropUpstreamTraceContext:
+    """Start every agent turn as its own trace.
+
+    Cloud Run's front end adds a `traceparent` header that is usually marked
+    *unsampled*. OpenTelemetry's default (parent-based) sampler honours it, so
+    every ADK span of the request was silently dropped in production while
+    local runs (no such header) traced fine. This app's traces belong in
+    Langfuse, not in the platform's request trace, so upstream trace context is
+    ignored. (ADK applies the same idea on Agent Engine.)
+    """
+
+    HEADERS = {b"traceparent", b"tracestate", b"x-cloud-trace-context", b"grpc-trace-bin"}
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k.lower() not in self.HEADERS]}
+        await self.inner(scope, receive, send)
+
+
+app = DropUpstreamTraceContext(fastapi_app)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")))

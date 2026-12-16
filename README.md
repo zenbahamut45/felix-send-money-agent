@@ -13,6 +13,7 @@ keeps an explicit, inspectable state on every turn.
 | **Run locally** | `docker compose up --build` → http://localhost:8501 |
 | **Diagram** | [`docs/architecture.drawio`](docs/architecture.drawio) (open in [draw.io](https://app.diagrams.net) or the VS Code draw.io extension) |
 | **Live demo** | https://streamlit-bdjjyas7fq-uc.a.run.app (passcode shared separately) |
+| **Observability** | Self-hosted **Langfuse** (local compose + GKE): every turn traced, scored by two LLM-as-a-judge evaluators. https://langfuse.35-186-225-215.sslip.io (viewer login shared separately) |
 
 ---
 
@@ -193,11 +194,19 @@ project with Vertex AI enabled or through an [AI Studio API key](https://aistudi
 ```bash
 cp .env.example .env      # pick Vertex AI or API key; set the project
 gcloud auth application-default login   # only for the Vertex AI option
-docker compose up --build
+./observability/init_env.sh             # adds Langfuse secrets + COMPOSE_FILE to .env
+docker compose up --build               # agent, UI, Langfuse (6 containers), judge proxy
+python observability/setup_langfuse.py  # once: judge connection, evaluators, rule
 ```
 
 - UI: http://localhost:8501. Pick a scenario in the sidebar or type a message.
 - API: http://localhost:8080 (`/health`, `/list-apps`)
+- Langfuse: http://localhost:3000. Log in with `LANGFUSE_ADMIN_EMAIL` /
+  `LANGFUSE_ADMIN_PASSWORD` from `.env`. The UI sidebar links to the current
+  conversation's session.
+
+Skipping `init_env.sh` (no `COMPOSE_FILE` in `.env`) runs only the agent and
+the UI, with tracing off.
 
 If you use an API key instead of Vertex AI, the ADC mount is unused. You can
 point `ADC_PATH` at any existing file, or remove the volume.
@@ -253,12 +262,21 @@ agent_service/
     tools.py                   # ADK function tools (thin adapters)
     state.py                   # TransferDraft model + deterministic rules
     catalog.py                 # mock corridors, FX, fees, methods, recipients
+    tracing.py                 # ADK plugin: enrich OTel spans for Langfuse
   tests/                       # unit tests + live conversation tests
   Dockerfile
 streamlit_app/
   app.py                       # chat + state panel + trace + scenarios
   api_client.py                # minimal ADK REST client (ID-token aware)
   Dockerfile
+observability/
+  docker-compose.langfuse.yaml # self-hosted Langfuse v4 + judge proxy (local)
+  init_env.sh                  # generates Langfuse secrets into .env
+  setup_langfuse.py            # LLM connection, evaluators, evaluation rule
+  vertex_proxy/                # keyless OpenAI-compatible proxy → Vertex Gemini
+deploy/
+  setup_gcp.sh                 # Cloud Run + CI/CD bootstrap (WIF, SAs, registry)
+  gke/                         # Langfuse on GKE: cluster, Helm values, manifests
 docs/architecture.drawio
 docker-compose.yaml
 .env.example
@@ -314,14 +332,105 @@ gcloud secrets versions access latest --secret app-passcode --project <your-proj
 
 The live Gemini tests can also run in CI: **Actions → CI/CD → Run workflow → live_tests**.
 
-## 9. Limitations and what I'd do next
+## 9. Observability and evaluation (Langfuse)
+
+```mermaid
+flowchart LR
+  A[ADK agent<br/>+ tracing plugin] -->|OTLP/HTTP spans| LW[Langfuse web]
+  LW --> CH[(ClickHouse)]
+  LW --> Q[[Redis queue]]
+  Q --> W[Langfuse worker<br/>evaluation rule]
+  W -->|OpenAI-compatible| P[vertex-proxy]
+  P -->|ADC / Workload Identity| G[Gemini on Vertex AI]
+  W -->|scores| CH
+```
+
+**Tracing: ADK-native, no SDK.** ADK already emits OpenTelemetry spans (one per
+turn, agent, model call and tool) and exports them over OTLP when
+`OTEL_EXPORTER_OTLP_TRACES_*` is set. Langfuse ingests OTLP directly. A small
+**ADK plugin** ([`tracing.py`](agent_service/agents/send_money/tracing.py)) adds
+what an observability tool needs, using ADK's own hook points:
+
+| Hook | Adds to the span |
+|---|---|
+| `before_run_callback` | the user message (input), session id and user id, trace name `send_money_turn` |
+| `on_event_callback` / `after_run_callback` | the final reply (output) and a **transfer-state snapshot** (metadata) |
+| `after_tool_callback` | tool arguments and result |
+| span processor | session and user id on every child span |
+
+FastAPI's own HTTP spans are switched off, so each trace is exactly one agent
+turn, and all of a conversation's turns group under one Langfuse **session**.
+
+> **Production gotcha (found and fixed):** traces worked locally but none
+> arrived from Cloud Run, with no errors anywhere. Cloud Run's front end adds a
+> `traceparent` header that is usually *unsampled*, and OpenTelemetry's default
+> parent-based sampler then drops every span of the request. I reproduced it
+> locally by sending the same header. The API now strips upstream trace context
+> (`DropUpstreamTraceContext` in `main.py`, with a unit test), so every turn is
+> its own trace.
+Local traces are tagged `environment=local`; Cloud Run traces are tagged
+`environment=production`.
+
+**Evaluation: LLM-as-a-judge, running inside Langfuse.**
+[`setup_langfuse.py`](observability/setup_langfuse.py) creates everything through
+Langfuse's public API, and is safe to rerun:
+
+| Evaluator | Type | Judges |
+|---|---|---|
+| `turn_quality` | 0–1 | acted on everything the user said, asked for at most one missing detail (matching `next_step`), handled clarifications and side questions, stayed concise |
+| `grounded_in_state` | true/false | every name, amount, fee, rate and status in the reply matches the transfer state; never claims "sent" unless `status == confirmed` |
+
+An **evaluation rule** runs both evaluators on the root observation of every
+`send_money_turn` trace. It maps `{{input}}`, `{{output}}` and
+`{{transfer_state}}` from the span the plugin enriched. The judge sees the same
+ground truth the agent's tools produced, so it checks for hallucinations
+against real state rather than guessing.
+
+> **It caught a real bug on its first run:** a confirmation reply quoted
+> reference `FLX-…`, but the state snapshot didn't include the receipt, so
+> `grounded_in_state` correctly returned `false`. The snapshot now carries
+> `confirmation`, a unit test covers it, and the turn scores `true`.
+
+**Keyless judge model.** Langfuse's Vertex AI connection only accepts a
+service-account JSON key. Instead, the judge talks to
+[`vertex_proxy`](observability/vertex_proxy/app.py), a 60-line OpenAI-compatible
+proxy that calls Vertex AI's OpenAI-compatible endpoint with Application Default
+Credentials. Locally those are your gcloud ADC; on GKE, Workload Identity as
+`langfuse-judge` (`roles/aiplatform.user` only). It requires a shared bearer
+token, so it isn't an open relay to the Vertex quota.
+
+### Langfuse on GKE
+
+| Piece | How |
+|---|---|
+| Cluster | Zonal Standard, 1 × e2-standard-4, Workload Identity, least-privilege node SA (`deploy/gke/setup_cluster.sh`) |
+| Langfuse | Official Helm chart (`langfuse/langfuse` 2.4.x, Langfuse v4) with bundled Postgres, Valkey and SeaweedFS (S3) |
+| ClickHouse | Single-pod StatefulSet ([`clickhouse.yaml`](deploy/gke/clickhouse.yaml)). The chart's bundled ClickHouse needs the alpha ClickHouse operator plus a Keeper cluster, which is too heavy for one node |
+| HTTPS | GCE Ingress on a reserved static IP, Google-managed certificate for `langfuse.<ip>.sslip.io`, HTTP→HTTPS redirect |
+| Secrets | Generated once into Secret Manager (`langfuse-gke-bootstrap`), copied into a Kubernetes Secret, never in git |
+| Access | Admin (owner) plus a shared **read-only VIEWER** account; public sign-up disabled after bootstrap |
+| Cloud Run → Langfuse | OTLP endpoint in the workflow; auth header from Secret Manager (`langfuse-otlp-headers`); `--no-cpu-throttling` so spans flush after the response |
+
+```bash
+PROJECT_ID=<project> ./deploy/gke/setup_cluster.sh     # cluster, IP, judge SA (once)
+PROJECT_ID=<project> ./deploy/gke/deploy_langfuse.sh   # Helm, proxy, viewer, evaluators (idempotent)
+```
+
+## 10. Limitations and what I'd do next
 
 - **Sessions are in memory.** Switch `SESSION_SERVICE_URI` to Postgres/Cloud SQL
   or `agentengine://` for multi-instance durability.
 - **Mock data only.** `catalog.py` is the seam where real pricing, compliance
   and contacts services would plug in.
-- **Evals.** Add ADK `.evalset.json` cases (via `adk eval`) to track tool-call
-  trajectories alongside the state-based live tests.
+- **Offline evals.** Langfuse scores live traffic. Next, run the same judges
+  over a Langfuse **dataset** of scripted conversations in CI (Langfuse
+  experiments), so a prompt change is gated on scores before it ships.
+- **Model output on generation spans.** ADK records token usage on its
+  `generate_content` spans but not the response text. The turn-level output
+  carries the reply, which is what the judges use.
+- **Langfuse on one node.** Fine for a demo. For production, use managed
+  Postgres (Cloud SQL), Memorystore, GCS instead of SeaweedFS, and replicated
+  ClickHouse.
 - **Production hardening.** Use ADK tool confirmation for `confirm_transfer`,
   add per-user rate limits, keep PII out of logs, and handle Spanish-first
   conversations explicitly.
